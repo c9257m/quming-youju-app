@@ -1,9 +1,9 @@
 {
   "appIds": [
     {
-      "appId": "2021007121690737",
+      "appId": "<你的支付宝开放平台应用 APPID>",
       "appPrivatePkcsKey": "<PKCS#1 格式的应用私钥，填入后不要提交到版本库>",
-      "alipayPublicKey": "<支付宝公钥，取值见 ~/.config/2021007121690737-alipayPublicKey.keytext>",
+      "alipayPublicKey": "<支付宝公钥，在开放平台密钥配置页面获取>",
       "pid": "<生产商家 PID>"
     }
   ]

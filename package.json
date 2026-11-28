@@ -1,8 +1,8 @@
 {
   "name": "quming-youju-app",
   "version": "1.0.0",
-  "private": true,
   "description": "取名有据 · 可部署的姓名字源参考服务",
+  "license": "MIT",
   "scripts": {
     "dev": "next dev",
     "prebuild": "node scripts/check-charlib.mjs",
