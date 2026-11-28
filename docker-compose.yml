@@ -1,0 +1,27 @@
+services:
+  app:
+    build: .
+    image: quming-youju-app:latest
+    container_name: quming-youju-app
+    restart: unless-stopped
+    # 只监听回环地址：公网入口统一交给宿主机反向代理（生产用 Caddy/Nginx），
+    # 避免 3000 端口被直接访问绕过 HTTPS
+    ports:
+      - "127.0.0.1:3000:3000"
+    # compose 默认只把 .env 用于 ${VAR} 替换，不会注入容器；
+    # 必须显式 env_file，否则容器里没有 ADMIN_PASSWORD / LLM_*，后台会提示未启用
+    env_file:
+      - .env
+    environment:
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      APP_VERSION: ${APP_VERSION:-1.0.0}
+      DATABASE_PATH: /app/data/app.db
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      PAYMENT_MODE: ${PAYMENT_MODE:-mock}
+      ALIPAY_GATEWAY: ${ALIPAY_GATEWAY:-}
+      ALIPAY_NOTIFY_URL: ${ALIPAY_NOTIFY_URL:-}
+      ALIPAY_SANDBOX_CONFIG_PATH: ${ALIPAY_SANDBOX_CONFIG_PATH:-}
+    volumes:
+      - ./data:/app/data
+      # 支付宝生产运行时配置（含私钥，只读挂载，不进镜像）
+      - ./.alipay-production.json:/app/.alipay-production.json:ro

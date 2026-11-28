@@ -1,0 +1,40 @@
+{
+  "name": "quming-youju-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "取名有据 · 可部署的姓名字源参考服务",
+  "scripts": {
+    "dev": "next dev",
+    "prebuild": "node scripts/check-charlib.mjs",
+    "build": "next build",
+    "postbuild": "node scripts/prepare-pdfkit.mjs",
+    "start": "node scripts/start.mjs",
+    "typecheck": "tsc --noEmit",
+    "check:charlib": "node scripts/check-charlib.mjs",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "alipay-sdk": "^4.14.0",
+    "better-sqlite3": "^12.2.0",
+    "iconv-lite": "^0.6.3",
+    "next": "^15.5.4",
+    "pdfkit": "^0.15.2",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.15.0",
+    "@types/pdfkit": "^0.13.9",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "cnchar": "^3.2.6",
+    "pinyin-pro": "^3.29.5",
+    "togscc": "^1.3.1",
+    "typescript": "^5.7.3"
+  }
+}

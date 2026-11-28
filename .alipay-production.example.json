@@ -1,0 +1,10 @@
+{
+  "appIds": [
+    {
+      "appId": "2021007121690737",
+      "appPrivatePkcsKey": "<PKCS#1 格式的应用私钥，填入后不要提交到版本库>",
+      "alipayPublicKey": "<支付宝公钥，取值见 ~/.config/2021007121690737-alipayPublicKey.keytext>",
+      "pid": "<生产商家 PID>"
+    }
+  ]
+}
