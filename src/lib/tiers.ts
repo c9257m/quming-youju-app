@@ -1,3 +1,4 @@
+import { effectivePlan } from "./billing";
 import { ApiError } from "./http";
 
 /* 档位判定统一走这里，避免前后端各写一套规则导致越权。
@@ -5,15 +6,17 @@ import { ApiError } from "./http";
    - free   免费速览：1 轮生成 / 1 轮评审 / 盲评名单 3 个 / 无独立报告
    - full   完整报告：3 轮生成 / 3 轮评审 / 盲评名单不限量 / 3 个报告候选
    - family 家族协作版：5 轮生成 / 5 轮评审 / 盲评名单不限量 / 6 个报告候选
-                         + 家庭投票 + 家族档案 PDF */
+                         + 家庭投票 + 家族档案 PDF
+   运营后台关闭收费时，effectivePlan 会把所有项目视为 family，下面各函数自动放行 */
 
 export function isPaidPlan(plan: string | null | undefined): boolean {
-  return !!plan && plan !== "free";
+  const effective = effectivePlan(plan);
+  return !!effective && effective !== "free";
 }
 
 /* 只有家族协作版才开放投票与合并档案；单独抽出避免各处直接比较字符串 */
 export function isFamilyPlan(plan: string | null | undefined): boolean {
-  return plan === "family";
+  return effectivePlan(plan) === "family";
 }
 
 /* 生成轮次上限：免费 1 轮，完整报告 3 轮，家族协作版 5 轮 */

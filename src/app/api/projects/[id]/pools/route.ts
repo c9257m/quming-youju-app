@@ -15,6 +15,12 @@ interface RouteContext {
   params: Promise<{ id: string }>;
 }
 
+/* 荐字批次版本：荐字策略变化（如推荐数量 8 → 16）时递增，
+   让旧缓存失效重算，避免用户继续看到旧批次的 8 字结果 */
+const AI_POOL_VERSION = 2;
+/* AI 荐字直接补齐筛字页的全部名额，页面不再展示重复度高的字库补用 */
+const AI_RECOMMEND_COUNT = 16;
+
 /* 期待描述参与 AI 荐字与缓存 key：统一压缩空白并截断，保证前后端算出同一个 key */
 function normalizeExpectation(value: unknown): string {
   return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
@@ -87,7 +93,10 @@ export async function GET(request: Request, context: RouteContext) {
     /* 成功结果永久复用；失败结果只保留 10 分钟，过期后允许再试一次；
        前端显式重试时跳过缓存，避免用户点了重试仍拿到同一份失败结果 */
     const needsRefresh =
-      forceRefresh || !cached || (cached.status === "fallback" && !fallbackFresh);
+      forceRefresh ||
+      !cached ||
+      cached.v !== AI_POOL_VERSION ||
+      (cached.status === "fallback" && !fallbackFresh);
 
     if (needsRefresh) {
       const llmSettings = await loadLlmSettings();
@@ -104,7 +113,7 @@ export async function GET(request: Request, context: RouteContext) {
         elements: school.elements,
         expectation,
         promLimit: tone.promLimit,
-        count: 8,
+        count: AI_RECOMMEND_COUNT,
         libraryHints: hints,
         library: engineData.charMap
       });
@@ -116,14 +125,16 @@ export async function GET(request: Request, context: RouteContext) {
           chars: recommendation.chars.map((char) => char.c),
           model: recommendation.model,
           generatedAt: recommendation.generatedAt,
-          status: "ok"
+          status: "ok",
+          v: AI_POOL_VERSION
         };
       } else {
         cached = {
           chars: [],
           model: llmSettings.model,
           generatedAt: new Date().toISOString(),
-          status: "fallback"
+          status: "fallback",
+          v: AI_POOL_VERSION
         };
       }
       aiPools[key] = cached;
@@ -152,6 +163,8 @@ export async function GET(request: Request, context: RouteContext) {
 
     return ok({
       key,
+      /* 前端据此判断本地缓存的字池是否过期，避免继续展示旧批次的 8 字结果 */
+      version: AI_POOL_VERSION,
       tone: { id: tone.id, name: tone.name, promLimit: tone.promLimit, tags: tone.tags },
       expectation,
       directionId: direction ? direction.id : null,

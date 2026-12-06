@@ -8,11 +8,17 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
    - 所有数据都走 /api/admin/*，未登录接口返回 401
    ========================================================== */
 
-type TabKey = "overview" | "llm" | "orders" | "refunds";
+type TabKey = "overview" | "billing" | "llm" | "orders" | "refunds";
 
 interface AdminSession {
   authenticated: boolean;
   configured: boolean;
+}
+
+/* 收费开关：关闭后所有用户按最高档位放行，无需支付 */
+interface BillingSettingsView {
+  enabled: boolean;
+  updatedAt: string | null;
 }
 
 interface LlmFeaturesView {
@@ -167,6 +173,10 @@ export default function AdminPage() {
   const [tab, setTab] = useState<TabKey>("overview");
   const [notice, setNotice] = useState<NoticeState | null>(null);
 
+  /* 收费开关 */
+  const [billing, setBilling] = useState<BillingSettingsView | null>(null);
+  const [billingBusy, setBillingBusy] = useState(false);
+
   /* 登录 */
   const [password, setPassword] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
@@ -250,6 +260,11 @@ export default function AdminPage() {
     setRefunds(data.items);
   }, []);
 
+  const loadBilling = useCallback(async () => {
+    const data = await apiRequest<{ settings: BillingSettingsView }>("/api/admin/billing");
+    setBilling(data.settings);
+  }, []);
+
   const loadOrders = useCallback(async () => {
     const params = new URLSearchParams({
       status: orderStatus,
@@ -265,7 +280,8 @@ export default function AdminPage() {
     if (!authenticated) return;
     void loadLlm().catch(handleAuthError);
     void loadRefunds().catch(handleAuthError);
-  }, [authenticated, loadLlm, loadRefunds, handleAuthError]);
+    void loadBilling().catch(handleAuthError);
+  }, [authenticated, loadLlm, loadRefunds, loadBilling, handleAuthError]);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -283,6 +299,7 @@ export default function AdminPage() {
     setLlm(null);
     setOrders(null);
     setRefunds([]);
+    setBilling(null);
     setNotice(null);
   };
 
@@ -367,6 +384,33 @@ export default function AdminPage() {
       handleAuthError(error);
     } finally {
       setTesting(false);
+    }
+  };
+
+  /* 切换收费：关闭前二次确认，避免误操作把付费产品切成免费 */
+  const toggleBilling = async (enabled: boolean) => {
+    if (!billing || billingBusy) return;
+    if (
+      !enabled &&
+      !window.confirm("关闭收费后，所有用户无需支付即可使用完整报告与家族协作版全部功能。确定关闭？")
+    ) {
+      return;
+    }
+    setBillingBusy(true);
+    try {
+      const data = await apiRequest<{ settings: BillingSettingsView }>("/api/admin/billing", {
+        method: "PUT",
+        body: JSON.stringify({ enabled })
+      });
+      setBilling(data.settings);
+      setNotice({
+        tone: "ok",
+        text: enabled ? "收费已开启，下单与支付已恢复" : "收费已关闭，用户已自动解锁全部档位"
+      });
+    } catch (error) {
+      handleAuthError(error);
+    } finally {
+      setBillingBusy(false);
     }
   };
 
@@ -475,6 +519,10 @@ export default function AdminPage() {
           </div>
           <div className="adm-top-actions">
             <span className="adm-chip">
+              <span className={`adm-dot ${billing?.enabled ? "on" : "off"}`} />
+              {billing ? (billing.enabled ? "收费已开启" : "收费已关闭") : "收费状态读取中"}
+            </span>
+            <span className="adm-chip">
               <span className={`adm-dot ${llm?.ready ? "on" : "off"}`} />
               {llm?.ready ? "大模型已启用" : "大模型未启用"}
             </span>
@@ -487,6 +535,7 @@ export default function AdminPage() {
         <div className="adm-tabs">
           {[
             { key: "overview", label: "概览" },
+            { key: "billing", label: "收费开关" },
             { key: "llm", label: "大模型配置" },
             { key: "orders", label: "支付订单" },
             { key: "refunds", label: "退款记录" }
@@ -623,6 +672,58 @@ export default function AdminPage() {
               </div>
             </div>
           </>
+        )}
+
+        {tab === "billing" && (
+          <div className="adm-section" style={{ marginTop: 0 }}>
+            <div className="adm-section-head">
+              <span className="adm-section-title">收费开关</span>
+              <span className={`adm-status ${billing?.enabled ? "paid" : "closed"}`}>
+                {billing ? (billing.enabled ? "收费中" : "免费开放中") : "读取中…"}
+              </span>
+            </div>
+            <div className="adm-section-body">
+              <div className="adm-field">
+                <div className="adm-label">
+                  启用收费
+                  <div className="adm-hint">
+                    关闭后全部用户无需支付即可使用完整报告、分享视图、家庭投票与家族档案；再次开启立即恢复收费与档位限制。
+                  </div>
+                </div>
+                <label className="adm-switch">
+                  <input
+                    type="checkbox"
+                    checked={billing?.enabled ?? false}
+                    disabled={!billing || billingBusy}
+                    onChange={(event) => void toggleBilling(event.target.checked)}
+                  />
+                  <span className="adm-switch-track">
+                    <span className="adm-switch-thumb" />
+                  </span>
+                  <span>{billing?.enabled ? "已开启" : "已关闭"}</span>
+                </label>
+              </div>
+
+              <div className="adm-kv" style={{ marginTop: 14, gridTemplateColumns: "120px 1fr" }}>
+                <span>当前状态</span>
+                <span>
+                  {billing
+                    ? billing.enabled
+                      ? "收费开启：免费档 1 轮，完整报告与家族协作版需下单支付"
+                      : "收费关闭：所有项目按家族协作版放行，下单与支付接口暂停"
+                    : "读取中…"}
+                </span>
+                <span>最近修改</span>
+                <span className="adm-mono">{formatDate(billing?.updatedAt)}</span>
+              </div>
+
+              <div className="adm-notice warn" style={{ marginTop: 14 }}>
+                <span>
+                  切换即时生效：已打开页面的访客在下次状态同步时自动解锁或恢复收费；已支付订单与已解锁档位不受影响。
+                </span>
+              </div>
+            </div>
+          </div>
         )}
 
         {tab === "llm" && (

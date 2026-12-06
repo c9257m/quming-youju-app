@@ -1,4 +1,5 @@
 import { orderDto } from "@/lib/dto";
+import { isBillingEnabled } from "@/lib/billing";
 import { ApiError, handleRouteError, ok, publicBaseUrl } from "@/lib/http";
 import { createPaymentIntent } from "@/lib/payment";
 import { getPlan } from "@/lib/plans";
@@ -19,6 +20,11 @@ export async function POST(request: Request, context: RouteContext) {
     assertRateLimit(request, "pay", { limit: 10 });
     const ownerId = await getOwnerId();
     const { id } = await context.params;
+
+    /* 后台关闭收费后，历史待支付订单也不再结算：功能已全部免费开放 */
+    if (!isBillingEnabled()) {
+      throw new ApiError(409, "BILLING_DISABLED", "当前为免费开放期，无需支付");
+    }
 
     const order = await repository.getOrderForOwner(ownerId, id);
     if (!order) throw new ApiError(404, "ORDER_NOT_FOUND", "订单不存在");

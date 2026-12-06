@@ -1,4 +1,5 @@
 import type { OrderRecord, ProjectRecord } from "./repositories";
+import { isBillingEnabled } from "./billing";
 import { engine, engineData } from "./engine";
 import { resolveTone } from "./tones";
 
@@ -39,6 +40,8 @@ export function projectDto(project: ProjectRecord) {
     plan: project.plan,
     round: project.round,
     reviewRounds: project.reviewRounds,
-    directions
+    directions,
+    /* 收费开关随项目一起下发：前台据此隐藏收银台并解锁全部档位 */
+    billingEnabled: isBillingEnabled()
   };
 }

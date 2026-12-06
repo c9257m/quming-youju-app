@@ -62,9 +62,10 @@ export function buildSharePayload(project: ProjectRecord, requestedName?: string
 
   const pinyin = [surname.py].concat(given.map((item: any) => item.py)).filter(Boolean).join(" ");
   const review = (state.reviews || []).find((item: any) => item.name === reportName);
-  const candidate = (state.generation?.candidates || []).find(
-    (item: any) => item.name === reportName
-  );
+  /* 多轮组名的候选可能存在跨轮候选池里，优先查池，旧项目再回退当前批次 */
+  const candidate =
+    (state.candidatePool || []).find((item: any) => item.name === reportName) ||
+    (state.generation?.candidates || []).find((item: any) => item.name === reportName);
   const promLabel = candidate
     ? candidate.promLabel || engine.promBand(candidate.prom)
     : review

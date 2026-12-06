@@ -58,6 +58,8 @@ export interface AiPoolEntry {
   model: string;
   generatedAt: string;
   status: "ok" | "fallback";
+  /* 荐字批次版本：版本不一致时视为旧缓存并重算 */
+  v?: number;
 }
 
 /* 起名方向：本地气质原型与 AI 推荐方向共用同一结构，
@@ -104,6 +106,8 @@ export interface ProjectState {
   generation: any | null;
   /* 历轮生成过的候选：用于再次生成时避重，并标记无法避免的重复项 */
   candidateHistory?: { round: number; names: string[] }[];
+  /* 跨轮候选池：多轮组名共享同一份盲评与报告来源，每项带所属轮次 round */
+  candidatePool?: any[];
   shortlist: string[];
   reviews: any[] | null;
   finalists: string[];
@@ -149,6 +153,7 @@ export function defaultProjectState(): ProjectState {
     reviewRounds: 0,
     reviewSignature: "",
     generation: null,
+    candidatePool: [],
     shortlist: [],
     reviews: null,
     finalists: [],

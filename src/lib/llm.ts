@@ -715,14 +715,15 @@ export async function recommendNameChars(
   if (!settings.enabled || !settings.features.charRecommend) return null;
   if (!settings.apiKey || !settings.baseUrl) return null;
 
-  const count = Math.min(Math.max(payload.count || 8, 4), 12);
+  /* 上限对齐筛字页名额（16）：AI 荐字直接补齐全部名额，不再依赖字库补用 */
+  const count = Math.min(Math.max(payload.count || 8, 4), 16);
   const system = [
     "你是中文姓名文化编辑，为普通家庭推荐可做名字的单字。只输出 JSON，不要 Markdown。",
     "硬性要求：",
     "1. 只推荐规范汉字，避免生僻字、异体字与多音难辨字；不做命理、算命、风水、吉凶、转运、旺财、克夫克妻等判断。",
     "2. 每项给出：c（单字）、py（必须带声调符号，如 qīng）、strokes（笔画数）、el（五行之一：木火土金水）、prom（藏/半藏/直白）、meaning（15-30 字释义）、source（出处；没有明确典籍时写“现代汉语常用义”，不得编造）、reason（8-20 字，说明为何适合该姓与该气质；有期待时优先说明如何回应期待）。",
     `3. 寓意显性度 prom 不得超过当前气质上限（${payload.promLimit}/100），宁藏不露。`,
-    "4. 避免与姓氏同音、同声母或同韵母连读拗口的字；字与字之间避免重复推荐。",
+    "4. 尽量输出 count 个互不重复的字，不要用同一个字凑数；避免与姓氏同音、同声母或同韵母连读拗口的字，字与字之间避免重复推荐。",
     "5. 用户会给出 hints（本地已通过气质、结构、笔画初筛的字）。hints 只是参考，优先考虑其中合适的字；如果 hints 之外确实有更贴切的字，可以直接给出，不要求全部来自 hints（字库外的字会由系统单独标注）。",
     "6. 字库外字要像 hints 里的字一样给出完整字段，不要因为是字库外字就省略拼音或释义。",
     "7. 如果 parentsExpectation 不为空，它是家长对名字气质与寓意的具体期待，必须参与筛字：优先挑选能承载该期待的字，主动排除与该期待相悖的字；reason 要写出这个字如何回应期待。若期待与当前气质、显性度上限或姓氏声韵冲突，以气质与字库约束优先，并在 reason 中体现取舍，不得为了迎合期待而违反前述硬性要求。",
@@ -747,7 +748,7 @@ export async function recommendNameChars(
         })
       }
     ],
-    /* 荐字要输出 8 个字的完整 JSON，推理型模型会把大量 token 花在思考上；
+    /* 荐字要输出最多 16 个字的完整 JSON，推理型模型会把大量 token 花在思考上；
        上限提到 8192 并放宽到 60s，尽量一次拿全。
        若模型仍返回空内容，requestLlmJson 判失败，recommendNameChars 返回 null，
        由 pools 路由回退本地字库推荐 —— 这正是「拿不到就走本地」的兜底路径 */

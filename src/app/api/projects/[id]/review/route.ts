@@ -33,7 +33,8 @@ export async function POST(request: Request, context: RouteContext) {
       throw new ApiError(409, "ROUND_MISMATCH", "评审轮次与当前进度不一致，请重新进入评审");
     }
 
-    const signature = body.names.slice().sort().join("|") + "@" + body.round;
+    /* 评审签名只认同名集合：多轮选择共享同一份名单，轮次变化不应触发重复评审 */
+    const signature = body.names.slice().sort().join("|");
     // 同一批候选重复进入评审直接复用结果，不重复消耗额度
     if (state.reviews && state.reviewSignature === signature) {
       return ok({
@@ -60,8 +61,14 @@ export async function POST(request: Request, context: RouteContext) {
       throw new ApiError(409, "SHORTLIST_LIMIT", `当前档位最多同时送审 ${shortlistLimit} 个候选`);
     }
 
+    /* 多轮候选池：盲评可以选中任意历史轮次的候选，不再只认当前批次。
+       旧项目没有候选池时回退到当前生成结果 */
+    const candidatePool: any[] =
+      Array.isArray((state as any).candidatePool) && (state as any).candidatePool.length
+        ? (state as any).candidatePool
+        : state.generation.candidates;
     const wanted = new Set(body.names);
-    const items = state.generation.candidates.filter((candidate: any) => wanted.has(candidate.name));
+    const items = candidatePool.filter((candidate: any) => wanted.has(candidate.name));
     if (!items.length) {
       throw new ApiError(400, "CANDIDATE_NOT_FOUND", "所选候选不属于当前批次，请重新生成后再试");
     }
@@ -128,7 +135,9 @@ export async function POST(request: Request, context: RouteContext) {
       reviewRounds: state.reviewRounds + 1,
       finalists,
       reportNarratives,
-      llm: llmMeta
+      llm: llmMeta,
+      /* 送审名单就是当前已选名单：随评审一起落库，避免被并发的状态同步覆盖 */
+      shortlist: body.names.slice()
     };
     await repository.persistServerState(project.id, next);
 

@@ -129,7 +129,8 @@ export async function POST(request: Request, context: RouteContext) {
           directionId: state.directionId,
           schoolId: state.schoolId,
           selected: state.selected,
-          generation: state.generation
+          generation: state.generation,
+          candidatePool: (state as any).candidatePool || undefined
         });
       }
     }
@@ -258,6 +259,35 @@ export async function POST(request: Request, context: RouteContext) {
       .concat([{ round: effectiveRound, names: mergedRoundNames }])
       .sort((a, b) => a.round - b.round);
 
+    /* 跨轮候选池：多轮组名的结果共享同一份盲评与报告来源。
+       同名候选保留最早出现的那份记录，既避免重复堆叠，也保证报告查得到旧轮候选 */
+    const previousPool: any[] = Array.isArray((state as any).candidatePool)
+      ? (state as any).candidatePool
+      : [];
+    const poolByName = new Map<string, any>();
+    previousPool.forEach((candidate: any) => {
+      if (candidate && candidate.name) poolByName.set(candidate.name, candidate);
+    });
+    generation.candidates.forEach((candidate: any) => {
+      if (!candidate || !candidate.name || poolByName.has(candidate.name)) return;
+      poolByName.set(candidate.name, {
+        name: candidate.name,
+        given: candidate.given,
+        template: candidate.template,
+        pattern: candidate.pattern,
+        prom: candidate.prom,
+        promLabel: candidate.promLabel,
+        dupLevel: candidate.dupLevel,
+        dupBasis: candidate.dupBasis,
+        loudness: candidate.loudness,
+        soft: candidate.soft,
+        meaning: candidate.meaning,
+        source: candidate.source,
+        round: effectiveRound
+      });
+    });
+    const candidatePool = Array.from(poolByName.values());
+
     const next = {
       ...state,
       snapshot,
@@ -268,7 +298,10 @@ export async function POST(request: Request, context: RouteContext) {
       round: effectiveRound,
       generation,
       candidateHistory,
-      shortlist: []
+      candidatePool,
+      /* 多轮选择共享同一份盲评名单：再生成不清空已选，全部选完后一并送审。
+         请求带了短名单时以请求为准，避免状态同步延迟覆盖刚勾选的候选 */
+      shortlist: Array.isArray(body.shortlist) ? body.shortlist : (Array.isArray(state.shortlist) ? state.shortlist : [])
     };
     await repository.persistServerState(project.id, next);
 
@@ -278,7 +311,8 @@ export async function POST(request: Request, context: RouteContext) {
       directionId: next.directionId,
       schoolId: next.schoolId,
       selected,
-      generation
+      generation,
+      candidatePool
     });
   } catch (error) {
     return handleRouteError(error);

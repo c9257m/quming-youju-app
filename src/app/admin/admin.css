@@ -94,6 +94,22 @@
 .adm-inline-note{font-size:12px;color:var(--muted,#74736c);}
 .adm-error{color:var(--signal,#c0392b);font-size:13px;margin-top:8px;}
 
+/* ---------- 开关 ---------- */
+.adm-switch{display:inline-flex;align-items:center;gap:10px;font-size:13px;cursor:pointer;user-select:none;}
+.adm-switch input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;}
+.adm-switch-track{
+  position:relative;display:inline-block;width:42px;height:24px;
+  border-radius:999px;background:#cfccc3;transition:background .18s ease;
+}
+.adm-switch-thumb{
+  position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;
+  background:#fff;box-shadow:0 1px 2px rgba(20,20,18,.2);transition:left .18s ease;
+}
+.adm-switch input:checked + .adm-switch-track{background:#2f7d5f;}
+.adm-switch input:checked + .adm-switch-track .adm-switch-thumb{left:21px;}
+.adm-switch input:focus-visible + .adm-switch-track{outline:2px solid var(--ink,#141412);outline-offset:2px;}
+.adm-switch input:disabled + .adm-switch-track{opacity:.5;}
+
 /* ---------- 表格 ---------- */
 .adm-table-wrap{overflow:auto;}
 .adm-table-wrap::-webkit-scrollbar{height:8px;width:8px;}

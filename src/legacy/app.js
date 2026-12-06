@@ -53,8 +53,12 @@ import { Api } from "./api.js";
   const RESUME_ORDER = ["report","fridge","pay","review","names","chars","tone","snapshot","intake"];
   /* 本轮最多选用的字数；服务端 PATCH / generate 同样按 16 校验 */
   const MAX_SELECTED_CHARS = 16;
-  /* 推荐用字数量：从建议组里取排序最前的 N 个，单独成组并默认选中 */
-  const RECOMMEND_PICK_COUNT = 8;
+  /* 推荐用字数量：AI 荐字直接补齐全部名额，页面不再展示重复度高的字库补用 */
+  const RECOMMEND_PICK_COUNT = 16;
+  /* AI 不可用时本地建议组只预选 8 个，其余留在「建议补用」里供手动挑选 */
+  const FALLBACK_PICK_COUNT = 8;
+  /* 字池批次版本：与服务端 AI_POOL_VERSION 保持一致，本地旧缓存版本不符时重新拉取 */
+  const POOL_VERSION = 2;
 
   /* ---------- 图标 ---------- */
   const ICONS = {
@@ -177,12 +181,14 @@ import { Api } from "./api.js";
       tonesLoading: false,
       expectation: "",
       selected: [],
-      /* 是否已按当前方向自动预选过 8 个建议字：只预选一次，之后交还给用户增删 */
+      /* 是否已按当前方向自动预选过推荐字：只预选一次，之后交还给用户增删 */
       autoPicked: false,
       /* 自动预选时写入的字序：AI 荐字重试成功后，用它判断用户是否还没动过这份预选 */
       autoPickChars: [],
       /* 字池缓存：只存服务端下发结果，key 用于判断定调/方向是否变化 */
       pools: null,
+      /* 字池批次版本：与服务端 AI_POOL_VERSION 对齐，旧版本草稿会清掉字池重取 */
+      poolVersion: POOL_VERSION,
       /* AI 荐字元数据：字库外字也在这里，渲染与选中都以它优先 */
       aiChars: {},
       /* 排盘 AI 解读：生成快照后自动请求，失败时保留手动重试入口 */
@@ -194,6 +200,8 @@ import { Api } from "./api.js";
       reviewRounds: 0,
       reviewSignature: "",
       generation: null,
+      /* 跨轮候选池：多轮组名的结果共用一份盲评与报告来源，每项带 round */
+      candidatePool: [],
       shortlist: [],
       reviews: null,
       finalists: [],
@@ -203,6 +211,8 @@ import { Api } from "./api.js";
       /* 首单优惠资格：由服务端按访客判定，付款成功后置为 false */
       firstPay: false,
       plan: null,
+      /* 收费开关：由服务端下发，关闭时前端同步解锁全部档位 */
+      billingEnabled: true,
       order: null,
       /* 当前打开的是哪个候选的独立报告 */
       reportName: null,
@@ -233,13 +243,40 @@ import { Api } from "./api.js";
   state.view = "home";
   state.shareView = false;
   if (!state.aiChars) state.aiChars = {};
+  if (!Array.isArray(state.candidatePool)) state.candidatePool = [];
   // 排盘解读的展开与加载状态属于界面态：刷新后回到收起，避免卡在 loading
   state.snapshotInsightOpen = false;
   state.snapshotInsightLoading = false;
+  /* 字池批次升级：旧草稿缓存的是 8 字批次；版本不符时清掉字池，
+     用户没动过自动预选的话一并清空选择，让新批次直接预选 16 个 */
+  if (state.poolVersion !== POOL_VERSION) {
+    state.pools = null;
+    if (state.autoPicked && state.selected.join("|") === (state.autoPickChars || []).join("|")) {
+      state.selected = [];
+      state.autoPicked = false;
+    }
+    state.poolVersion = POOL_VERSION;
+  }
 
   /* 字信息查询：AI 荐字可能超出本地字库，统一先查项目缓存再回落到字库 */
   function charOf(c) {
     return (state.aiChars && state.aiChars[c]) || DB.charMap[c];
+  }
+
+  /* 候选查询：多轮组名的候选存在跨轮候选池里，报告与轮次标签都从这里取；
+     旧项目没有候选池时回退到当前批次的生成结果 */
+  function candidateByName(name) {
+    const pool = state.candidatePool || [];
+    const hit = pool.find(function (c) { return c.name === name; });
+    if (hit) return hit;
+    const current = state.generation ? state.generation.candidates : [];
+    return current.find(function (c) { return c.name === name; }) || null;
+  }
+
+  /* 候选所属轮次：旧数据没有轮次字段时回退到当前轮，避免显示成第 0 轮 */
+  function candidateRoundOf(name) {
+    const hit = candidateByName(name);
+    return hit && hit.round ? hit.round : state.round;
   }
 
   /* 日期弹层与日历游标是纯界面状态，不写入草稿也不同步服务端 */
@@ -265,9 +302,10 @@ import { Api } from "./api.js";
     return !!(state.snapshot || state.selected.length || state.reviews || state.reportName);
   }
 
-  /* 是否已解锁完整报告：免费档 state.plan === "free"，不能当作已解锁 */
+  /* 是否已解锁完整报告：免费档 state.plan === "free"，不能当作已解锁；
+     运营后台关闭收费时按最高档位放行 */
   function isFullPlan() {
-    return !!state.plan && state.plan !== "free";
+    return !state.billingEnabled || (!!state.plan && state.plan !== "free");
   }
 
   /* 免费档只生成 1 批候选：已有结果后再改字、换方向或换气质都属于换一批 */
@@ -275,9 +313,10 @@ import { Api } from "./api.js";
     return !isFullPlan() && !!state.generation;
   }
 
-  /* 家族协作版：家庭投票与家族档案是这两个入口的专属能力 */
+  /* 家族协作版：家庭投票与家族档案是这两个入口的专属能力；
+     收费关闭时同样放开 */
   function isFamilyPlan() {
-    return state.plan === "family";
+    return !state.billingEnabled || state.plan === "family";
   }
 
   /* 盲评名单上限：免费档 3 个；支付解锁后不再限制数量，由本批候选总数天然约束 */
@@ -416,17 +455,17 @@ import { Api } from "./api.js";
     return parts.join("|");
   }
 
-  /* 当前可用的字池缓存；key 不匹配视为过期，避免切换方向后仍用旧字池 */
+  /* 当前可用的字池缓存；key 或批次版本不匹配视为过期，避免切换方向/升级后仍用旧字池 */
   function poolsForCurrent() {
     const key = poolsKey();
-    if (!key || !state.pools || state.pools.key !== key) return null;
+    if (!key || !state.pools || state.pools.key !== key || state.pools.version !== POOL_VERSION) return null;
     return state.pools;
   }
 
-  /* 当前方向的推荐用字：优先用 AI 荐字，AI 未启用或失败时回退本地建议组 */
+  /* 当前方向的推荐用字：优先用 AI 荐字（补齐 16 个名额），AI 未启用或失败时回退本地建议组 */
   function recommendedChars(pools) {
     if (pools && pools.ai && pools.ai.length) return pools.ai.slice(0, RECOMMEND_PICK_COUNT);
-    return ((pools && pools.recommend) || []).slice(0, RECOMMEND_PICK_COUNT);
+    return ((pools && pools.recommend) || []).slice(0, FALLBACK_PICK_COUNT);
   }
 
   /* 服务端取字池：前端不再本地调用规则引擎，重复请求会被合并；
@@ -447,6 +486,7 @@ import { Api } from "./api.js";
         if (res.schoolId) state.schoolId = res.schoolId;
         state.pools = {
           key: res.key || poolsKey(),
+          version: res.version,
           pools: res.pools,
           /* AI 荐字状态（ok / fallback / off）：回退时据此提示并给出重试入口 */
           aiStatus: res.ai || null,
@@ -454,7 +494,7 @@ import { Api } from "./api.js";
         };
         /* AI 荐字元数据按项目累积，字库外字也能在字卡、字详情与报告里解析 */
         if (res.aiChars) state.aiChars = Object.assign({}, state.aiChars, res.aiChars);
-        /* 首次拿到当前方向的字池时，预选推荐组的 8 个字；用户可自由增删 */
+        /* 首次拿到当前方向的字池时，预选推荐组的全部名额（AI 荐字最多 16 个）；用户可自由增删 */
         if (!state.autoPicked && !state.selected.length) {
           state.selected = recommendedChars(res.pools).map(function (c) { return c.c; });
           state.autoPickChars = state.selected.slice();
@@ -492,7 +532,7 @@ import { Api } from "./api.js";
 
   /* 勾选 / 取消一个字；返回是否真的发生了变更（用于决定抽屉是否关闭）
      名额上限只按「当前方向仍可用」的字计算：换方向后标灰保留的旧字不占名额，
-     名额不足时由最早的旧方向用字让位，保证同步给服务端的 selected 不超过 12 个 */
+     名额不足时由最早的旧方向用字让位，保证同步给服务端的 selected 不超过 MAX_SELECTED_CHARS 个 */
   function toggleSelectedChar(charName) {
     /* 免费档已有候选后不再接受改字：改字等于换一批，会绕过单批上限 */
     if (freeBatchLocked()) {
@@ -921,7 +961,9 @@ import { Api } from "./api.js";
     appbar.innerHTML = left +
       '<div class="bar-meta">' +
         '<button class="btn ghost sm" data-action="open-basis">依据</button>' +
-        '<span class="plan-flag ' + (isFullPlan() ? "on" : "") + '">' + (isFullPlan() ? "已解锁" : "免费速览") + "</span>" +
+        '<span class="plan-flag ' + ((!state.billingEnabled || isFullPlan()) ? "on" : "") + '">' +
+          (!state.billingEnabled ? "免费开放" : (isFullPlan() ? "已解锁" : "免费速览")) +
+        "</span>" +
       "</div>";
   }
 
@@ -1652,12 +1694,17 @@ import { Api } from "./api.js";
     }).join("");
 
     const preview = activeSelected().slice(0, 8).join(" ");
-    /* AI 荐字优先：成功时整组替换「推荐用字」，字库建议只作为补用；
-       AI 未启用或调用失败时自动回退本地建议组，页面逻辑保持一致 */
+    /* AI 荐字优先：成功时直接补齐 16 个名额，不再展示重复度高的字库补用；
+       AI 产出不足时才用字库字补位，AI 未启用或失败则回退本地建议组 */
     const recommended = recommendedChars(pools);
     const aiMode = !!(pools.ai && pools.ai.length);
     const aiStatus = (cached.aiStatus && cached.aiStatus.status) || "";
-    const recommendRest = aiMode ? pools.recommend : pools.recommend.slice(recommended.length);
+    const autoPickCount = Math.min(recommended.length, MAX_SELECTED_CHARS);
+    const recommendRest = aiMode
+      ? (recommended.length < MAX_SELECTED_CHARS
+          ? pools.recommend.slice(0, MAX_SELECTED_CHARS - recommended.length)
+          : [])
+      : pools.recommend.slice(recommended.length);
     const aiOutCount = recommended.filter(function (c) { return c.inLib === false; }).length;
     /* 回退提示：AI 没出结果时明确告诉用户当前用的是什么、可以重试，
        否则页面只剩「推荐用字」而没有 AI 角标，看起来像功能没做 */
@@ -1675,7 +1722,7 @@ import { Api } from "./api.js";
         (aiMode ? "AI 已按" + toneBasis + "与「" + esc(dir ? dir.label : school.name) + " · 取 " + esc(school.elements.join("·")) + "」荐字，" : "字池按" + toneBasis + "与「" + esc(dir ? dir.label : school.name) + " · 取 " + esc(school.elements.join("·")) + "」预筛，") +
         "并避开姓氏「" + esc(state.intake.surname) + "」的声韵冲突。") +
       '<div class="tool-line">' +
-        '<span class="tl-note">' + (selectedOut.length ? "另有 " + selectedOut.length + " 个旧方向用字暂不可用" : (state.autoPicked && activeCount === 8 ? "已按当前方向预选 8 字 · " : "") + "轻点增删 · 长按听读音 · 点拼音看字义") + "</span>" +
+        '<span class="tl-note">' + (selectedOut.length ? "另有 " + selectedOut.length + " 个旧方向用字暂不可用" : (state.autoPicked && activeCount === autoPickCount ? "已按当前方向预选 " + autoPickCount + " 字 · " : "") + "轻点增删 · 长按听读音 · 点拼音看字义") + "</span>" +
         (dirs.list.length > 1 ? '<button class="btn sm ghost" data-action="switch-direction">换方向</button>' : "") +
       "</div>" +
       aiFallbackNote +
@@ -1792,6 +1839,40 @@ import { Api } from "./api.js";
     const nameBasis = aiCount
       ? "AI 按当前方向与你勾选的 " + activeSelected().length + " 个字组名（" + aiCount + " 个），本地规则完成平仄、谐音、黑名单与重名复核"
       : "用字来自当前方向的 " + activeSelected().length + " 个字；未勾选的字会从方向合格字里补入并标注「增补」";
+
+    /* 前几轮已选：本轮卡片里没有的名字单独列出，仍可点掉；
+       名单跨轮累计，全部选完后一起送审出报告 */
+    const currentNames = list.map(function (c) { return c.name; });
+    const priorPicks = state.shortlist.filter(function (n) { return currentNames.indexOf(n) < 0; });
+    const priorPicksHtml = priorPicks.length
+      ? '<div class="report-switch prior-picks"><span class="rs-k">前几轮已选</span>' +
+          priorPicks.map(function (n) {
+            return '<button class="rs-chip on" data-action="toggle-name" data-name="' + esc(n) + '" title="点击移出盲评名单">' +
+              esc(n) + '<span class="rs-x">第 ' + candidateRoundOf(n) + " 轮 ×</span></button>";
+          }).join("") +
+        "</div>"
+      : "";
+    /* 已选名单跨了几轮：用于底部状态提示，避免用户以为换轮后选择被清空 */
+    const pickedRounds = {};
+    state.shortlist.forEach(function (n) { pickedRounds[candidateRoundOf(n)] = true; });
+    const pickedRoundCount = Object.keys(pickedRounds).length;
+
+    /* 前几轮候选（折叠）：当前轮没选中的旧轮结果仍可随时补选，
+       保证「多轮结果随便挑，最后一起送审」是真的可以回头挑 */
+    const earlierUnpicked = (state.candidatePool || []).filter(function (c) {
+      return currentNames.indexOf(c.name) < 0 && state.shortlist.indexOf(c.name) < 0;
+    });
+    const earlierHtml = earlierUnpicked.length
+      ? '<details class="char-fold earlier-rounds"><summary>前几轮未选候选<span class="sub">' +
+          earlierUnpicked.length + " 个 · 点选加入同一份盲评名单</span></summary>" +
+          '<div class="report-switch">' +
+            earlierUnpicked.map(function (c) {
+              return '<button class="rs-chip" data-action="toggle-name" data-name="' + esc(c.name) + '" title="点击加入盲评名单">' +
+                esc(c.name) + '<span class="rs-x">第 ' + (c.round || state.round) + " 轮</span></button>";
+            }).join("") +
+          "</div></details>"
+      : "";
+
     return eyebrow("第 4 步 · 组名") +
       verdict("候选名 · 第 " + g.round + " 轮", nameBasis + "，每条都标注结构、平仄、重名与寓意写法。") +
       '<div class="tool-line"><span class="tl-note">' + esc(tone.name.split(" · ")[0]) + " · " + esc(dir ? dir.label : school.name) + " · 取 " + esc(school.elements.join("、")) + "</span>" +
@@ -1803,9 +1884,13 @@ import { Api } from "./api.js";
         : "") +
       shortfall +
       '<div class="name-grid">' + cards + "</div>" +
+      earlierHtml +
+      priorPicksHtml +
       locked +
-      '<div class="form-note mt8">点击整行加入盲评名单（' + (isFullPlan() ? "不限数量" : "最多 " + shortlistLimit() + " 个") + "）。</div>" +
-      footbar("已选 <b>" + state.shortlist.length + (isFullPlan() ? " 个" : " / " + shortlistLimit()) + "</b><br>" + (isFullPlan() ? "第 " + g.round + " / " + maxRounds + " 轮" : "免费档仅 1 批候选"),
+      '<div class="form-note mt8">点击整行加入盲评名单（' + (isFullPlan() ? "不限数量" : "最多 " + shortlistLimit() + " 个") + "）；「再生成」不会清空已选，多轮选完后一起送审。</div>" +
+      footbar("已选 <b>" + state.shortlist.length + (isFullPlan() ? " 个" : " / " + shortlistLimit()) + "</b>" +
+        (pickedRoundCount > 1 ? "（跨 " + pickedRoundCount + " 轮）" : "") + "<br>" +
+        (isFullPlan() ? "第 " + g.round + " / " + maxRounds + " 轮 · 最后一并出报告" : "免费档仅 1 批候选"),
         '<button class="btn" data-action="regenerate"' + (g.round >= maxRounds ? " disabled" : "") + ">再生成</button>" +
         '<button class="btn primary" data-action="go-review"' + (state.shortlist.length ? "" : " disabled") + ">送去盲评 " + icon("arrow", 13) + "</button>");
   }
@@ -1886,6 +1971,11 @@ import { Api } from "./api.js";
 
   /* ---------- 第 5 步：支付 ---------- */
   function viewPay() {
+    /* 管理员关闭收费：不再展示方案与收银台，直接引导去看报告 */
+    if (!state.billingEnabled) {
+      return eyebrow("第 5 步 · 报告") +
+        emptyBlock("当前免费开放", "管理员已关闭收费，完整报告与家族协作版功能无需支付即可使用。", "去看报告", "go-report");
+    }
     if (!state.reviews) {
       return isFullPlan()
         ? emptyBlock("已解锁，先完成盲评", "支付已完成，盲评后即可查看独立报告。", "去盲评", "go-review")
@@ -2047,7 +2137,8 @@ import { Api } from "./api.js";
     const tone = toneOf(state.toneId);
     const meaningText = redlineFilter(given.map(function (c) { return c.c + "：" + c.meaning; }).join("；") || "—").text;
     const review = state.reviews ? state.reviews.find(function (r) { return r.name === name; }) : null;
-    const finalCand = state.generation ? state.generation.candidates.find(function (c) { return c.name === name; }) : null;
+    /* 候选依据优先从跨轮候选池取，旧轮选择同样能展示寓意分值与结构信息 */
+    const finalCand = candidateByName(name);
     /* 大模型报告结论：未开启或调用失败时为空，报告保持原有依据 */
     const narrative = state.reportNarratives ? state.reportNarratives[name] : null;
     const promLabel = finalCand ? (finalCand.promLabel || promBand(finalCand.prom)) : (review ? review.promLabel : "—");
@@ -2234,7 +2325,7 @@ import { Api } from "./api.js";
             dataRow("家族档案", '<button class="btn sm" data-action="download-bundle">下载合并 PDF</button>') +
           "</div>"
         : "") +
-      footbar((state.order ? "订单 " + esc(state.order.tradeNo) : "免费速览") + " · 报告 " + esc(name) + "<br>" + esc(today),
+      footbar((state.order ? "订单 " + esc(state.order.tradeNo) : (state.billingEnabled ? "免费速览" : "免费开放")) + " · 报告 " + esc(name) + "<br>" + esc(today),
         '<button class="btn" data-action="download-report">下载 PDF</button>' +
         '<button class="btn primary" data-action="toggle-share">分享视图</button>');
   }
@@ -2304,7 +2395,7 @@ import { Api } from "./api.js";
       : [];
     const selected = activeSelected();
     try {
-      const generation = await runStage(function () {
+      const result = await runStage(function () {
         return Api.generate({
           surname: state.intake.surname,
           selected: selected,
@@ -2312,17 +2403,22 @@ import { Api } from "./api.js";
           directionId: state.directionId,
           elements: school.elements,
           round: state.round,
-          memory: memory
+          memory: memory,
+          shortlist: state.shortlist.slice()
         });
       }, "generate");
-      state.generation = generation;
+      state.generation = (result && result.generation) || null;
+      /* 服务端把本轮候选并入跨轮候选池；同步到本地后，旧轮候选也能在报告里查到依据 */
+      if (result && Array.isArray(result.candidatePool) && result.candidatePool.length) {
+        state.candidatePool = result.candidatePool;
+      }
       // 以服务端归一化后的方向与用字为准，避免客户端与字池口径不一致导致签名反复失效
       if (state.generation) {
         if (state.generation.directionId) state.directionId = state.generation.directionId;
         if (state.generation.schoolId) state.schoolId = state.generation.schoolId;
         if (Array.isArray(state.generation.selectedChars)) state.selected = state.generation.selectedChars;
       }
-      if (state.shortlist.length) state.shortlist = [];
+      /* 多轮选择共享同一份盲评名单：再生成不清空已选，用户全部选完后再一并送审 */
     } catch (e) {
       toast(e && e.message ? e.message : "生成失败，请重试");
     }
@@ -2380,6 +2476,7 @@ import { Api } from "./api.js";
       state.voteInfo = null;
       state.round = 1;
       state.generation = null;
+      state.candidatePool = [];
       state.shortlist = [];
       state.reviews = null;
       state.reviewRounds = 0;
@@ -2441,10 +2538,9 @@ import { Api } from "./api.js";
       go("names");
       return;
     }
-    state.shortlist = [];
+    /* 多轮选择共享同一份盲评名单：回组名或继续生成都不清空已选，
+       已选的旧轮候选保留在跨轮候选池里，最后一起送审出报告 */
     // 保留 state.reviews：其中的「淘汰」结果构成避雷记忆，重新组名时不应再出现
-    state.finalists = [];
-    state.reportName = null;
     if (!state.generation || state.generation.signature !== expectedSignature()) {
       state.generation = null;
     }
@@ -2470,14 +2566,16 @@ import { Api } from "./api.js";
   /* 进入盲评：调用独立评审通道 */
   async function goReview() {
     if (!state.shortlist.length) { toast("先选择至少 1 个候选送入盲评"); return; }
-    const sig = state.shortlist.slice().sort().join("|") + "@" + state.round;
+    /* 签名只认同名集合：多轮累积的名单不因轮次推进而重复消耗评审额度 */
+    const sig = state.shortlist.slice().sort().join("|");
     // 同一批候选重复进入评审直接复用结果，不重复消耗额度
     if (state.reviews && state.reviewSignature === sig) { go("review"); return; }
     if (!isFullPlan() && state.reviewRounds >= 1) {
       toast("免费档仅 1 轮评审，解锁完整报告后可重新评审");
       return;
     }
-    const items = state.generation.candidates.filter(function (c) { return state.shortlist.indexOf(c.name) >= 0; });
+    /* 送审只传姓名；服务端会在跨轮候选池里取回候选详情，旧轮选择同样可评审 */
+    const items = state.shortlist.map(function (name) { return { name: name }; });
     try {
       const result = (await runStage(function () {
         return Api.review(items, { surname: state.intake.surname, blacklist: true, round: state.round });
@@ -2509,6 +2607,18 @@ import { Api } from "./api.js";
 
   /* 打开支付收银台 */
   async function openCashier() {
+    /* 免费开放期：不建单不支付，保持当前页面并把全部候选解锁 */
+    if (!state.billingEnabled) {
+      toast("当前免费开放，全部功能已解锁");
+      if (state.reviews && state.reviews.length) {
+        state.reportName = pickDefaultReportName();
+        save();
+        go("fridge");
+      } else {
+        render(true);
+      }
+      return;
+    }
     const plan = DB.plans.find(function (p) { return p.id === state.payPlanId; }) || DB.plans[1];
     /* 免费档直接出速览报告：不进入冰箱贴步骤，也不生成独立报告 */
     if (plan.price === 0) {
@@ -2911,7 +3021,7 @@ import { Api } from "./api.js";
         state.schoolId = dir.schoolIds[0];
         state.pools = null;
         state.generation = null;
-        state.shortlist = [];
+        /* 换方向不消耗轮次：已选名单同样保留，旧轮候选仍可一并送审 */
         save(); render(true);
         break;
       }
@@ -2937,9 +3047,8 @@ import { Api } from "./api.js";
         state.directionId = next.id;
         state.schoolId = next.schoolIds[0];
         state.pools = null;
-        // 换方向不消耗轮次：清掉旧候选后按新字池重生成
+        // 换方向不消耗轮次：清掉旧候选后按新字池重生成，已选名单保留
         state.generation = null;
-        state.shortlist = [];
         save();
         toast("已换成「" + next.label + "」，原勾选保留，标灰字暂不参与本轮");
         await goChars();
@@ -3038,6 +3147,10 @@ import { Api } from "./api.js";
           if (state.shortlist.length >= shortlistLimit()) { toast("免费档最多选择 " + shortlistLimit() + " 个进入盲评，解锁后不限数量"); return; }
           state.shortlist.push(n);
         }
+        /* 名单变了，旧评审结论不再对应当前名单：清掉签名与报告名单，强制重新评审 */
+        state.reviewSignature = "";
+        state.finalists = [];
+        state.reportName = null;
         save(); render(true);
         break;
       }
@@ -3049,7 +3162,7 @@ import { Api } from "./api.js";
         }
         state.round += 1;
         state.generation = null;
-        state.shortlist = [];
+        /* 已选名单跨轮保留：下一轮可以继续挑，最后一起送审出报告 */
         save(); render();
         await runGenerate();
         break;
@@ -3284,6 +3397,10 @@ import { Api } from "./api.js";
       const remote = await Api.restore();
       /* 首单资格以服务端为准：即使没有历史项目也要写入，价格页才能展示优惠价 */
       if (remote) state.firstPay = !!remote.firstPay;
+      /* 收费开关以服务端为准：没有历史项目也要同步，首页据此隐藏收银台 */
+      if (remote && typeof remote.billingEnabled === "boolean") {
+        state.billingEnabled = remote.billingEnabled;
+      }
       if (remote && remote.state) {
         Object.assign(state, remote.state);
         state.plan = remote.plan;

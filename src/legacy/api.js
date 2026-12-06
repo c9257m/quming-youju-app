@@ -130,6 +130,8 @@ export const Api = (function () {
         .then(function (data) {
           if (data && data.plan !== undefined) state.plan = data.plan;
           if (data && typeof data.reviewRounds === "number") state.reviewRounds = data.reviewRounds;
+          /* 管理员随时可切换收费：状态同步时跟着服务端更新，避免前台一直停在旧模式 */
+          if (data && typeof data.billingEnabled === "boolean") state.billingEnabled = data.billingEnabled;
         })
         .catch(function (error) {
           console.warn("[取名有据] 状态同步失败", error);
@@ -137,7 +139,8 @@ export const Api = (function () {
     }, 350);
   }
 
-  /* 组名：服务端按档位校验轮次并重算字池 */
+  /* 组名：服务端按档位校验轮次并重算字池；
+     同时返回跨轮候选池，供多轮选择共用同一份盲评与报告来源 */
   async function generate(payload) {
     const data = await request("/api/projects/" + projectId + "/generate", {
       method: "POST",
@@ -145,7 +148,9 @@ export const Api = (function () {
         round: payload.round,
         toneId: payload.toneId,
         directionId: payload.directionId || null,
-        selected: payload.selected
+        selected: payload.selected,
+        /* 已选名单随生成请求一起提交：多轮累计的选择不会被状态同步延迟覆盖 */
+        shortlist: payload.shortlist || []
       }
     });
     if (data.generation) {
@@ -153,7 +158,7 @@ export const Api = (function () {
       data.generation.schoolId = data.schoolId;
       data.generation.selectedChars = data.selected;
     }
-    return data.generation;
+    return { generation: data.generation, candidatePool: data.candidatePool };
   }
 
   /* 盲评：服务端从已生成候选中取件，并做额度校验；

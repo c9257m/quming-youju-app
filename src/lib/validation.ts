@@ -31,25 +31,26 @@ export const projectPatchSchema = z.object({
   selected: z.array(z.string().min(1).max(4)).max(16).optional(),
   /* 轮次与候选上限按档位二次校验：这里只做类型与极端越界兜底，
      档位上限由路由层返回可读的 409，而不是 400 结构错误。
-     shortlist 的结构上限对齐单批候选总量（引擎最多输出 20 个），
-     这样支付解锁后盲评名单不限量也不会被 400 拦住 */
+     shortlist 跨轮累积，结构上限按最多 5 轮候选总量兜底 */
   round: z.number().int().min(1).max(5).optional(),
-  shortlist: z.array(z.string().max(8)).max(20).optional(),
+  shortlist: z.array(z.string().max(8)).max(100).optional(),
   finalists: z.array(z.string().max(8)).max(12).optional(),
   reportName: z.string().max(8).nullable().optional()
 });
 
-/* 组名请求：轮次上限由服务端按档位二次校验 */
+/* 组名请求：轮次上限由服务端按档位二次校验；
+   shortlist 随请求带上，避免同步延迟导致已选名单被生成请求覆盖 */
 export const generateSchema = z.object({
   round: z.number().int().min(1).max(5),
   toneId: z.string().min(1).max(40),
   directionId: z.string().max(40).nullable().optional(),
-  selected: z.array(z.string().min(1).max(4)).min(3).max(16)
+  selected: z.array(z.string().min(1).max(4)).min(3).max(16),
+  shortlist: z.array(z.string().max(8)).max(100).optional()
 });
 
-/* 评审请求：候选数量上限由路由层按档位返回 409；结构上限对齐单批候选总量 20 个 */
+/* 评审请求：候选数量上限由路由层按档位返回 409；结构上限按跨轮累积后的名单规模兜底 */
 export const reviewSchema = z.object({
-  names: z.array(z.string().min(1).max(8)).min(1).max(20),
+  names: z.array(z.string().min(1).max(8)).min(1).max(100),
   round: z.number().int().min(1).max(5)
 });
 

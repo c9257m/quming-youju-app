@@ -1,4 +1,5 @@
 import { orderDto, projectDto } from "@/lib/dto";
+import { isBillingEnabled } from "@/lib/billing";
 import { handleRouteError, ok } from "@/lib/http";
 import { repository } from "@/lib/repositories";
 import { getOwnerId } from "@/lib/session";
@@ -14,7 +15,15 @@ export async function GET() {
     const firstPay = !(await repository.hasPaidOrderByOwner(ownerId));
     const project = await repository.getLatestProject(ownerId);
     if (!project) {
-      return ok({ projectId: null, state: null, plan: null, order: null, firstPay });
+      return ok({
+        projectId: null,
+        state: null,
+        plan: null,
+        order: null,
+        firstPay,
+        /* 新访客也要知道当前是否收费，首页才能决定是否展示价格与收银台 */
+        billingEnabled: isBillingEnabled()
+      });
     }
     const latestOrder = await repository.getLatestPaidOrder(project.id);
     return ok({

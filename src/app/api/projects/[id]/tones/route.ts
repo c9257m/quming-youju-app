@@ -19,10 +19,13 @@ interface RouteContext {
 const FALLBACK_TTL = 10 * 60 * 1000;
 /* 父母期待是自由文本，截断后只作为方向生成的参考，不落库 */
 const EXPECTATION_LIMIT = 120;
+/* 方向缓存版本：示例字算法调整后旧缓存里的示例字不再可信，键里带版本号让历史项目重新生成 */
+const TONE_KEY_VERSION = "v2";
 
 /* 方向缓存键：姓氏、性别、期待与排盘取用任一变化都要重新推荐 */
 function buildToneKey(state: ProjectState, expectation: string, snapshot: any): string {
   return [
+    TONE_KEY_VERSION,
     state.intake.surname,
     state.intake.gender,
     expectation,
@@ -43,31 +46,46 @@ function toneNames(ids: string[]): string[] {
   });
 }
 
+/* 候选示例字排序：字池原序只由取用五行与显性度决定，与方向无关，
+   直接取头部会让每个方向拿到同一串字，所以先按方向标签命中数排序，再保留字池原序 */
+function rankPoolCandidates(pools: any, tags: string[]): string[] {
+  return (pools.recommend || [])
+    .concat(pools.neutral || [])
+    .map((item: any, index: number) => ({
+      char: String(item.c),
+      tagHits: (item.tags || []).filter((tag: string) => tags.indexOf(tag) >= 0).length,
+      index
+    }))
+    .sort((a: any, b: any) => b.tagHits - a.tagHits || a.index - b.index)
+    .map((item: any) => item.char);
+}
+
 /* 示例字必须真实出现在该方向的字池里：
-   否则用户进筛字后找不到卡片上的字，会误以为方向无效 */
+   否则用户进筛字后找不到卡片上的字，会误以为方向无效。
+   同时跨方向去重，避免所有方向卡片展示同一串示例字 */
 function withPoolExamples(list: NameTone[], surname: string, elements: string[]): NameTone[] {
+  const used = new Set<string>();
   return list.map((tone) => {
     const pools = engine.buildPools(surname, tone, elements);
-    const available: string[] = (pools.recommend || [])
-      .concat(pools.neutral || [])
-      .map((item: any) => item.c);
+    const available = rankPoolCandidates(pools, tone.tags || []);
     const seen = new Set<string>();
     const picked: string[] = [];
+    const accept = (char: string) => {
+      if (picked.length >= 4) return;
+      if (seen.has(char) || used.has(char) || surname.indexOf(char) >= 0) return;
+      seen.add(char);
+      picked.push(char);
+    };
 
-    /* 先保留模型给的示例字里确实可用的部分，再按字池顺序补足 */
+    /* 先保留模型给的示例字里确实可用的部分，再按方向标签匹配度补足 */
     tone.examples.forEach((char) => {
-      if (picked.length < 4 && available.indexOf(char) >= 0 && !seen.has(char)) {
-        seen.add(char);
-        picked.push(char);
-      }
+      if (available.indexOf(char) >= 0) accept(char);
     });
     for (const char of available) {
       if (picked.length >= 3) break;
-      if (!seen.has(char)) {
-        seen.add(char);
-        picked.push(char);
-      }
+      accept(char);
     }
+    picked.forEach((char) => used.add(char));
     return { ...tone, examples: picked.length ? picked : tone.examples.slice(0, 4) };
   });
 }

@@ -807,6 +807,15 @@ details[open]>summary>.fold-ico{transform:rotate(90deg);}
 }
 .rs-chip:hover{border-color:var(--line-2);color:var(--ink);}
 .rs-chip.on{border-color:var(--ink);background:var(--ink);color:var(--paper);}
+/* 多轮组名：前几轮已选名单，与当前轮合并送审；轮次标签直接排在名字后面 */
+.prior-picks{margin-top:14px;}
+.prior-picks .rs-chip{display:inline-flex;align-items:center;}
+/* 轮次标签：未选中用辅助色，选中后随深色底改成半透明白 */
+.rs-chip .rs-x{font-family:var(--mono);font-size:12px;color:var(--muted);margin-left:6px;letter-spacing:0;}
+.rs-chip.on .rs-x{color:rgba(255,255,255,.62);}
+/* 多轮组名：折叠的前几轮未选候选，点选后并入同一份盲评名单 */
+.earlier-rounds .report-switch{margin:6px 0 12px;}
+.earlier-rounds .rs-chip{height:32px;font-size:15px;}
 .curve-note{font-size:15px;line-height:1.6;border-left:2px solid var(--line-2);padding:2px 0 2px 9px;margin-top:10px;color:var(--ink-2);}
 .curve-note.ok{border-left-color:var(--calm);color:var(--calm);}
 .curve-note.warn{border-left-color:var(--warn);color:var(--warn);}
